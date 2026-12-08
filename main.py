@@ -7,6 +7,8 @@ from mongo_database import init_mongo,close_mongo
 from routes.activitylog import activity_router
 from routes.customer import customer_routes
 from routes.product import product_routes
+from routes.payment import payment_router
+from routes.admin import admin_routes
 @asynccontextmanager
 async def lifespan(app:FastAPI):
     await init_mongo()
@@ -21,7 +23,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000",
-        "http://192.168.1.2:3000"
+        "http://192.168.1.4:3000"
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -36,4 +38,5 @@ app.include_router(appinfo_router)
 app.include_router(activity_router)
 app.include_router(customer_routes)
 app.include_router(product_routes)
-
+app.include_router(payment_router)
+app.include_router(admin_routes)

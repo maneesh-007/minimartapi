@@ -4,9 +4,9 @@ from models.nosql.category import Category
 from pathlib import Path
 from typing import Optional
 import os
-from utility import create_uuid
+from utility import create_uuid,get_current_admin
 import boto3
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile, Depends
 
 S3_ENDPOINT_URL = os.getenv("S3_ENDPOINT_URL", "http://localhost:4566")
 S3_BUCKET = os.getenv("S3_BUCKET", "products-bucket")
@@ -38,6 +38,7 @@ async def add_product(
     badge: str = Form(""),
     description: str = Form(""),
     image: Optional[UploadFile] = File(None),
+    admin: dict = Depends(get_current_admin)
 ):
     image_url = ""
 
@@ -103,3 +104,12 @@ async def add_category(name: str = Form(...)
 async def all_categories():
 
    return await Category.find_all().to_list()
+
+
+
+@product_routes.get("/fashion-products")
+async def get_fashion_products():
+    return await Product.find(
+        {"category": {"$in": ["Dress", "Apparel & Fashion"]}}
+    ).to_list()
+

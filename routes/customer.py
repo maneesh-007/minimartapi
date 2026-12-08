@@ -1,5 +1,5 @@
 from fastapi import APIRouter,Depends,HTTPException,status
-from utility import hash_password,create_uuid,verify_password,get_current_customer
+from utility import hash_password,create_uuid,verify_password,get_current_customer,create_access_token,create_refresh_token
 from schemas.customer import RegisterCustomer,LoginCusstomer
 from mydatabase import get_db
 from sqlalchemy.orm import Session
@@ -43,6 +43,7 @@ def register_customer(customer: RegisterCustomer, db: Session = Depends(get_db))
 
     try:
         new_customer = Customer(
+            id=create_uuid(),
             first_name=customer.first_name,
             last_name=customer.last_name,
             phone_number=customer.phone,
