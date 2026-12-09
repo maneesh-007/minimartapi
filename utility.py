@@ -69,17 +69,28 @@ def verify_token(token: str) -> dict:
         )
 
 # Auth Dependency   
-def get_current_customer(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)) -> Customer:
+def get_current_customer(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: Session = Depends(get_db),
+) -> Customer:
     token = credentials.credentials
     payload = verify_token(token)
-    user_id: int = payload.get("user_id")
-    if user_id is None:
+
+    email: Optional[str] = payload.get("sub") or payload.get("email")
+    user_id = payload.get("user_id")
+
+    user = None
+    if email:
+        user = db.query(Customer).filter(Customer.email == email).first()
+    elif user_id is not None:
+        user = db.query(Customer).filter(Customer.id == user_id).first()
+    else:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token payload",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user = db.query(Customer).filter(Customer.id == user_id).first()
+
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

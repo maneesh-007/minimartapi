@@ -90,4 +90,6 @@ def login_admin(
         "access_token": access_token,
         "token_type": "bearer",
         "admin_id": admin_exists.id,
+        "admin_name": admin_exists.name,
+        "email": admin_exists.email
     }
