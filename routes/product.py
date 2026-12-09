@@ -1,12 +1,15 @@
-from models.nosql.product import Product
-from schemas.product import CreateProduct
-from models.nosql.category import Category
 from pathlib import Path
 from typing import Optional
 import os
-from utility import create_uuid,get_current_admin
 import boto3
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, Depends
+from beanie import PydanticObjectId
+from bson.errors import InvalidId
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+
+from models.nosql.category import Category
+from models.nosql.product import Product
+from schemas.product import CreateProduct
+from utility import create_uuid, get_current_admin
 
 S3_ENDPOINT_URL = os.getenv("S3_ENDPOINT_URL", "http://localhost:4566")
 S3_BUCKET = os.getenv("S3_BUCKET", "products-bucket")
@@ -23,8 +26,45 @@ s3_client = boto3.client(
 
 product_routes = APIRouter(
     prefix="/product",
-    tags=["Product Route"]
+    tags=["Product Route"],
 )
+
+
+def _parse_object_id(product_id: str) -> PydanticObjectId:
+    try:
+        return PydanticObjectId(product_id)
+    except (ValueError, InvalidId):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid product ID format.",
+        )
+
+
+async def _upload_product_image(image: UploadFile) -> str:
+    img_uuid = create_uuid()
+    ext = Path(image.filename or "").suffix.lower()
+    object_key = f"products/{img_uuid}{ext}"
+    content = await image.read()
+
+    try:
+        s3_client.put_object(
+            Bucket=S3_BUCKET,
+            Key=object_key,
+            Body=content,
+            ContentType=image.content_type or "application/octet-stream",
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"S3 upload failed: {exc}",
+        )
+
+    local_file_path = LOCAL_S3_DIR / object_key
+    local_file_path.parent.mkdir(parents=True, exist_ok=True)
+    local_file_path.write_bytes(content)
+
+    return f"{S3_ENDPOINT_URL}/{S3_BUCKET}/{object_key}"
+
 
 @product_routes.post("/add")
 async def add_product(
@@ -38,32 +78,11 @@ async def add_product(
     badge: str = Form(""),
     description: str = Form(""),
     image: Optional[UploadFile] = File(None),
-    admin: dict = Depends(get_current_admin)
+    admin: dict = Depends(get_current_admin),
 ):
     image_url = ""
-
-    img_uuid = create_uuid()
-
     if image and image.filename:
-        ext = Path(image.filename).suffix.lower()
-        object_key = f"products/{img_uuid}{ext}"
-        content = await image.read()
-
-        try:
-            s3_client.put_object(
-                Bucket=S3_BUCKET,
-                Key=object_key,
-                Body=content,
-                ContentType=image.content_type or "application/octet-stream",
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"S3 upload failed: {exc}")
-
-        local_file_path = LOCAL_S3_DIR / object_key
-        local_file_path.parent.mkdir(parents=True, exist_ok=True)
-        local_file_path.write_bytes(content)
-
-        image_url = f"{S3_ENDPOINT_URL}/{S3_BUCKET}/{object_key}"
+        image_url = await _upload_product_image(image)
 
     new_product = Product(
         name=name,
@@ -82,29 +101,70 @@ async def add_product(
     return new_product
 
 
+@product_routes.put("/update/{product_id}")
+async def update_product(
+    product_id: str,
+    name: Optional[str] = Form(None),
+    price: Optional[float] = Form(None),
+    originalPrice: Optional[float] = Form(None),
+    category: Optional[str] = Form(None),
+    status: Optional[bool] = Form(None),
+    rating: Optional[float] = Form(None),
+    reviews: Optional[int] = Form(None),
+    badge: Optional[str] = Form(None),
+    description: Optional[str] = Form(None),
+    image: Optional[UploadFile] = File(None),
+    admin: dict = Depends(get_current_admin),
+):
+    oid = _parse_object_id(product_id)
+    product = await Product.get(oid)
+    if not product:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product not found.",
+        )
+
+    if name is not None:
+        product.name = name
+    if price is not None:
+        product.price = price
+    if originalPrice is not None:
+        product.originalPrice = originalPrice
+    if category is not None:
+        product.category = category
+    if status is not None:
+        product.status = status
+    if rating is not None:
+        product.rating = rating
+    if reviews is not None:
+        product.reviews = reviews
+    if badge is not None:
+        product.badge = badge
+    if description is not None:
+        product.description = description
+
+    if image and image.filename:
+        product.image = await _upload_product_image(image)
+
+    await product.save()
+    return product
+
+
 @product_routes.get("/all-products")
 async def all_products():
-    page = "Home"
+    return await Product.find_all().sort("-created_at").to_list()
 
-    return await Product.find_all().sort('-created_at').to_list()
 
 @product_routes.post("/category-add")
-async def add_category(name: str = Form(...)
- ):
-
-    new_category = Category(name = name)
-
+async def add_category(name: str = Form(...)):
+    new_category = Category(name=name)
     await new_category.insert()
-
     return new_category
 
-    
 
 @product_routes.get("/all-category")
 async def all_categories():
-
-   return await Category.find_all().to_list()
-
+    return await Category.find_all().to_list()
 
 
 @product_routes.get("/fashion-products")
@@ -113,3 +173,14 @@ async def get_fashion_products():
         {"category": {"$in": ["Dress", "Apparel & Fashion"]}}
     ).to_list()
 
+
+@product_routes.get("/{product_id}")
+async def get_product(product_id: str):
+    oid = _parse_object_id(product_id)
+    product = await Product.get(oid)
+    if not product:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product not found.",
+        )
+    return product
