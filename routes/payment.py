@@ -1,6 +1,6 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone,time
+from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List, Optional
-from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -8,7 +8,8 @@ from models.sql.customer import Customer
 from models.sql.transaction import Transaction
 from models.sql.payment import Payment
 from mydatabase import get_db
-from utility import create_uuid, get_current_customer
+from typing import Any, Literal
+from utility import create_uuid, get_current_admin, get_current_customer
 
 payment_router = APIRouter(prefix="/payment", tags=["Payment"])
 
@@ -26,13 +27,9 @@ class CheckoutRequest(BaseModel):
     city: str
     state: str
     postalCode: str
-    paymentMethod: str
     items: List[CheckoutItem]
     amount: float
 
-
-class CheckoutRequest(BaseModel):
-    amount: float
 
 
 class PaymentStatusRequest(BaseModel):
@@ -48,6 +45,12 @@ def _normalize_status(raw_status: str) -> str:
     if upper == "SUCCESS":
         return "COMPLETED"
     return upper
+
+
+def _serialize_order(payload: CheckoutRequest) -> dict[str, Any]:
+    if hasattr(payload, "model_dump"):
+        return payload.model_dump()
+    return payload.dict()
 
 
 @payment_router.post("/checkouts")
@@ -66,6 +69,7 @@ async def create_checkout(
     checkout_id = create_uuid()
     payment_id = create_uuid()
     currency = "INR"
+    order_data = _serialize_order(payload)
 
     new_transaction = Transaction(
         id=checkout_id,
@@ -80,6 +84,8 @@ async def create_checkout(
         id=payment_id,
         customer_id=user.id,
         transaction_id=checkout_id,
+        gateway_payment_id=None,
+        order_details=order_data,
         amount=payload.amount,
         currency=currency,
         status="PENDING",
@@ -97,6 +103,7 @@ async def create_checkout(
         "payment_id": new_payment.id,
         "amount": round(new_transaction.total_amount * 100),  # Razorpay expects integer paise
         "currency": new_payment.currency,
+        "order": new_payment.order_details,
     }
 
 
@@ -132,14 +139,20 @@ async def update_payment_status(
         .first()
     )
 
+    gateway_id = getattr(payload, "razorpay_payment_id", None)
+
     if payment:
         payment.status = normalized_status
         payment.amount = transaction.total_amount
+        if gateway_id:
+            payment.gateway_payment_id = gateway_id
     else:
         payment = Payment(
             id=create_uuid(),
             customer_id=user.id,
             transaction_id=transaction.id,
+            gateway_payment_id=gateway_id,
+            order_details=None,
             amount=transaction.total_amount,
             currency="INR",
             status=normalized_status,
@@ -154,9 +167,46 @@ async def update_payment_status(
     return {
         "transaction_id": transaction.id,
         "payment_id": payment.id,
+        "gateway_payment_id": payment.gateway_payment_id,
         "status": transaction.status,
         "razorpay_payment_id": payload.razorpay_payment_id,
         "razorpay_order_id": payload.razorpay_order_id,
         "amount": round(transaction.total_amount * 100),  # Razorpay expects integer paise
         "currency": payment.currency,
+        "order": payment.order_details,
     }
+
+
+@payment_router.get("/history")
+async def get_payment_history(
+    admin: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    payments = db.query(Payment).order_by(Payment.created_at.desc()).all()
+    return payments
+
+@payment_router.get("/sales/{period}")
+async def get_sales_by_period(
+    period: Literal["daily", "monthly"],
+    admin: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    now = datetime.now()
+
+    if period == "daily":
+        # From 00:00:00 today
+        start_date = datetime.combine(now.date(), time.min)
+    elif period == "monthly":
+        # From the 1st of the current month at 00:00:00
+        start_date = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    payments = (
+        db.query(Payment)
+        .filter(
+            Payment.status == "COMPLETED",
+            Payment.created_at >= start_date,
+        )
+        .order_by(Payment.created_at.desc())
+        .all()
+    )
+    return payments

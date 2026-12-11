@@ -109,6 +109,7 @@ async def update_product(
     originalPrice: Optional[float] = Form(None),
     category: Optional[str] = Form(None),
     status: Optional[bool] = Form(None),
+    is_featured: Optional[bool] = Form(None),
     rating: Optional[float] = Form(None),
     reviews: Optional[int] = Form(None),
     badge: Optional[str] = Form(None),
@@ -134,6 +135,8 @@ async def update_product(
         product.category = category
     if status is not None:
         product.status = status
+    if is_featured is not None:
+        product.is_featured = is_featured
     if rating is not None:
         product.rating = rating
     if reviews is not None:
@@ -171,6 +174,12 @@ async def all_categories():
 async def get_fashion_products():
     return await Product.find(
         {"category": {"$in": ["Dress", "Apparel & Fashion"]}}
+    ).to_list()
+
+@product_routes.get("/featured")
+async def get_featured_products():
+    return await Product.find(
+        {"is_featured": True, "status": True}
     ).to_list()
 
 
