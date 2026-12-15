@@ -47,8 +47,8 @@ def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) 
         expire = datetime.now(timezone.utc) + expires_delta
     else:
         expire = datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
-        
-    to_encode.update({"exp": expire})   
+
+    to_encode.update({"exp": expire, "type": "refresh"})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 def verify_token(token: str) -> dict:
@@ -61,10 +61,10 @@ def verify_token(token: str) -> dict:
             detail="Token has expired",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    except jwt.InvalidTokenError:
+    except jwt.InvalidTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token",
+            detail=f"Invalid token: {exc}",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -119,9 +119,11 @@ def create_admin_refresh_token(data: dict, expires_delta: Optional[timedelta] = 
         expire = datetime.now(timezone.utc) + expires_delta
     else:
         expire = datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
-        
-    to_encode.update({"exp": expire})   
+
+    to_encode.update({"exp": expire, "type": "refresh"})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+
 
 def verify_admin_token(token: str) -> dict:
     try:
@@ -143,7 +145,7 @@ def verify_admin_token(token: str) -> dict:
 
 def get_current_admin(credentials: HTTPAuthorizationCredentials = Depends(security), db: Session = Depends(get_db)):
     token = credentials.credentials
-    payload = verify_token(token)
+    payload = verify_admin_token(token)
     admin_id: str = payload.get("admin_id")
     if admin_id is None:
         raise HTTPException(
