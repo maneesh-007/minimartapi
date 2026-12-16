@@ -210,3 +210,57 @@ async def get_sales_by_period(
         .all()
     )
     return payments
+
+def _get_period_start_date(period: str) -> datetime:
+    now = datetime.now(timezone.utc)
+    if period == "daily":
+        return datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
+    # monthly: from the 1st of the current month at 00:00:00 UTC
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+@payment_router.get("/transactions/{period}/{kind}")
+async def get_transactions_by_period_and_kind(
+    period: Literal["daily", "monthly"],
+    kind: Literal["credit", "refunds"],
+    admin: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    start_date = _get_period_start_date(period)
+
+    if kind == "credit":
+        return (
+            db.query(Payment)
+            .filter(
+                Payment.status == "COMPLETED",
+                Payment.created_at >= start_date,
+            )
+            .order_by(Payment.created_at.desc())
+            .all()
+        )
+
+    # kind == "refunds"
+    # Adjust the status filter if your model uses a different refund status (e.g. "REFUNDED")
+    return (
+        db.query(Payment)
+        .filter(
+            Payment.status.in_(["REFUNDED", "PARTIALLY_REFUNDED"]),
+            Payment.created_at >= start_date,
+        )
+        .order_by(Payment.created_at.desc())
+        .all()
+    )
+
+
+@payment_router.get("/transactions/{period}")
+async def get_transactions_by_period(
+    period: Literal["daily", "monthly"],
+    admin: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    return await get_transactions_by_period_and_kind(
+        period=period,
+        kind="credit",
+        admin=admin,
+        db=db,
+    )

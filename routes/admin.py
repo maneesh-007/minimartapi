@@ -12,6 +12,7 @@ from utility import (
     hash_password,
     verify_password,
     verify_token,
+    get_current_admin
 )
 
 admin_routes = APIRouter(
@@ -128,3 +129,25 @@ def refresh_admin_token(
         "access_token": new_access_token,
         "token_type": "bearer",
     }
+
+@admin_routes.get("/details")
+def get_admin_details(current_admin: Admin = Depends(get_current_admin)):
+    return {
+        "id": current_admin.id,
+        "name": current_admin.name,
+        "email": current_admin.email,
+        "phone_number": current_admin.phone_number,
+        "last_login": current_admin.last_login,
+    }
+
+
+@admin_routes.post("/logout")
+def logout_admin(response: Response):
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=False,  # Match your login cookie settings (True in production over HTTPS)
+    )
+    return {"message": "Admin logged out successfully"}

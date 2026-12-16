@@ -101,7 +101,7 @@ def login_customer(
         value=refresh_token,
         httponly=True,
         samesite="lax",
-        secure=False,  # True in production over HTTPS
+        secure=False,  # Required by browsers when samesite="none"
         path="/",
         max_age=7 * 24 * 60 * 60,
     )
@@ -116,7 +116,7 @@ def refresh_access_token(
     refresh_token: Optional[str] = Cookie(default=None),
     db: Session = Depends(get_db),
 ):
-    
+    print(refresh_token)
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired refresh token",
@@ -150,3 +150,14 @@ def get_logged_in_customer(current_customer: Customer = Depends(get_current_cust
         "first_name": current_customer.first_name,
         "last_name": current_customer.last_name
     }
+
+@customer_routes.post("/logout")
+def logout_customer(response: Response):
+    response.delete_cookie(
+        key="refresh_token",
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=False,  # Required by browsers when samesite="none",  # Match your login cookie setting (True in production over HTTPS)
+    )
+    return {"message": "Logged out successfully"}
