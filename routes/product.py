@@ -176,11 +176,36 @@ async def get_fashion_products():
         {"category": {"$in": ["Dress", "Apparel & Fashion"]}}
     ).to_list()
 
+
 @product_routes.get("/featured")
 async def get_featured_products():
     return await Product.find(
         {"is_featured": True, "status": True}
     ).to_list()
+
+
+@product_routes.get("/category-breakdown")
+async def get_category_breakdown():
+    products = await Product.find_all().to_list()
+    counts: dict[str, int] = {}
+    for product in products:
+        cat = (product.category or "").strip() or "Books & Other"
+        counts[cat] = counts.get(cat, 0) + 1
+
+    categories = [
+        {"category": cat, "count": count}
+        for cat, count in sorted(counts.items(), key=lambda x: x[1], reverse=True)
+    ]
+    return {
+        "total_products": len(products),
+        "categories": categories,
+    }
+
+
+@product_routes.post("/total-products")
+async def get_total_products(admin: dict = Depends(get_current_admin)):
+    total = await Product.find_all().count()
+    return {"total_products": total}
 
 
 @product_routes.get("/{product_id}")

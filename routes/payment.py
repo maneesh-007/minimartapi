@@ -10,6 +10,11 @@ from models.sql.payment import Payment
 from mydatabase import get_db
 from typing import Any, Literal
 from utility import create_uuid, get_current_admin, get_current_customer
+import httpx
+import os
+from dotenv import load_dotenv
+
+load_dotenv() 
 
 payment_router = APIRouter(prefix="/payment", tags=["Payment"])
 
@@ -39,6 +44,7 @@ class PaymentStatusRequest(BaseModel):
     razorpay_order_id: Optional[str] = None
     razorpay_signature: Optional[str] = None
 
+RAZORPAY_API_BASE = os.getenv("RAZORPAY_API_BASE", "https://api.razorpay.com/v1")
 
 def _normalize_status(raw_status: str) -> str:
     upper = raw_status.strip().upper()
@@ -264,3 +270,186 @@ async def get_transactions_by_period(
         admin=admin,
         db=db,
     )
+
+
+class CapturePaymentRequest(BaseModel):
+    amount_paise: Optional[int] = None  # Defaults to full payment amount if omitted
+    currency: str = "INR"
+
+
+class RefundPaymentRequest(BaseModel):
+    amount_paise: Optional[int] = None  # Optional for partial refund; omit for full refund
+    reason: Optional[str] = "Admin refund"
+
+
+def _get_razorpay_auth() -> tuple[str, str]:
+    if not RAZORPAY_KEY_ID or not RAZORPAY_KEY_SECRET:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Razorpay credentials are not configured on the server.",
+        )
+    return (RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET)
+
+
+def _find_payment_by_ref(db: Session, payment_ref: str) -> Payment:
+    payment = (
+        db.query(Payment)
+        .filter(
+            (Payment.gateway_payment_id == payment_ref)
+            | (Payment.id == payment_ref)
+            | (Payment.transaction_id == payment_ref)
+        )
+        .first()
+    )
+    if not payment:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Payment record not found.",
+        )
+    return payment
+
+
+@payment_router.post("/transactions/{payment_ref}/capture")
+async def capture_payment(
+    payment_ref: str,
+    payload: Optional[CapturePaymentRequest] = None,
+    admin: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    payment = _find_payment_by_ref(db, payment_ref)
+    razorpay_payment_id = payment.gateway_payment_id
+
+    if not razorpay_payment_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No Razorpay payment ID associated with this record.",
+        )
+
+    current_status = (payment.status or "").upper()
+    if current_status in {"CAPTURED", "COMPLETED", "PAID"}:
+        return {
+            "message": "Payment is already captured.",
+            "payment_id": payment.id,
+            "gateway_payment_id": razorpay_payment_id,
+            "status": payment.status,
+        }
+
+    amount_paise = (
+        payload.amount_paise
+        if payload and payload.amount_paise is not None
+        else round(float(payment.amount) * 100)
+    )
+    currency = payload.currency if payload and payload.currency else (payment.currency or "INR")
+
+    if amount_paise <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Capture amount must be greater than zero.",
+        )
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{RAZORPAY_API_BASE}/payments/{razorpay_payment_id}/capture",
+            auth=_get_razorpay_auth(),
+            json={"amount": amount_paise, "currency": currency},
+        )
+
+    rzp_data = resp.json() if resp.content else {}
+    if resp.status_code >= 400:
+        err_msg = (
+            rzp_data.get("error", {}).get("description")
+            or rzp_data.get("error", {}).get("reason")
+            or f"Razorpay capture failed ({resp.status_code})"
+        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_msg)
+
+    payment.status = "COMPLETED"
+    transaction = db.query(Transaction).filter(Transaction.id == payment.transaction_id).first()
+    if transaction:
+        transaction.status = "COMPLETED"
+
+    db.commit()
+    db.refresh(payment)
+
+    return {
+        "message": "Payment captured successfully.",
+        "payment_id": payment.id,
+        "gateway_payment_id": razorpay_payment_id,
+        "status": payment.status,
+        "razorpay_status": rzp_data.get("status"),
+    }
+
+
+@payment_router.post("/transactions/{payment_ref}/refund")
+async def refund_payment(
+    payment_ref: str,
+    payload: Optional[RefundPaymentRequest] = None,
+    admin: dict = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    payment = _find_payment_by_ref(db, payment_ref)
+    razorpay_payment_id = payment.gateway_payment_id
+
+    if not razorpay_payment_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No Razorpay payment ID associated with this record.",
+        )
+
+    current_status = (payment.status or "").upper()
+    if current_status == "AUTHORIZED":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Capture an AUTHORIZED payment before refunding it.",
+        )
+
+    body: dict[str, Any] = {}
+    if payload and payload.amount_paise is not None:
+        if payload.amount_paise <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Refund amount must be greater than zero.",
+            )
+        body["amount"] = payload.amount_paise
+
+    if payload and payload.reason:
+        body["notes"] = {"reason": payload.reason}
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{RAZORPAY_API_BASE}/payments/{razorpay_payment_id}/refund",
+            auth=_get_razorpay_auth(),
+            json=body,
+        )
+
+    rzp_data = resp.json() if resp.content else {}
+    if resp.status_code >= 400:
+        err_msg = (
+            rzp_data.get("error", {}).get("description")
+            or rzp_data.get("error", {}).get("reason")
+            or f"Razorpay refund failed ({resp.status_code})"
+        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_msg)
+
+    is_partial = (
+        payload is not None
+        and payload.amount_paise is not None
+        and payload.amount_paise < round(float(payment.amount) * 100)
+    )
+    new_status = "PARTIALLY_REFUNDED" if is_partial else "REFUNDED"
+
+    payment.status = new_status
+    transaction = db.query(Transaction).filter(Transaction.id == payment.transaction_id).first()
+    if transaction:
+        transaction.status = new_status
+
+    db.commit()
+    db.refresh(payment)
+
+    return {
+        "message": "Refund processed successfully.",
+        "refund_id": rzp_data.get("id"),
+        "payment_id": payment.id,
+        "gateway_payment_id": razorpay_payment_id,
+        "status": payment.status,
+    }
