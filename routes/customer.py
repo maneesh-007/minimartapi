@@ -11,11 +11,13 @@ from utility import (
     create_access_token,
     create_refresh_token,
     verify_token,
+    get_current_admin
 )
 from schemas.customer import RegisterCustomer, LoginCusstomer
 from mydatabase import get_db
+from sqlalchemy import func
 from models.sql.customer import Customer
-
+from models.sql.admin import Admin
 
 class RefreshTokenRequest(BaseModel):
     refresh_token: str
@@ -161,3 +163,13 @@ def logout_customer(response: Response):
         secure=False,  # Required by browsers when samesite="none",  # Match your login cookie setting (True in production over HTTPS)
     )
     return {"message": "Logged out successfully"}
+
+
+@customer_routes.get("/count")
+def get_total_customers(
+    db: Session = Depends(get_db),
+    admin : Admin = Depends(get_current_admin)
+    
+):
+    total = db.query(func.count(Customer.id)).scalar()
+    return {"total_customers": total}
