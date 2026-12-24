@@ -1,20 +1,20 @@
-from datetime import datetime, timezone,time
+from datetime import datetime, timezone, time
 from fastapi import APIRouter, Depends, HTTPException, status
-from typing import List, Optional
+from typing import List, Optional, Any, Literal
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+import httpx
+import os
+from dotenv import load_dotenv
 
 from models.sql.customer import Customer
 from models.sql.transaction import Transaction
 from models.sql.payment import Payment
 from mydatabase import get_db
-from typing import Any, Literal
 from utility import create_uuid, get_current_admin, get_current_customer
-import httpx
-import os
-from dotenv import load_dotenv
+from notifications.sse_manager import admin_notification_broker
 
-load_dotenv() 
+load_dotenv()
 
 payment_router = APIRouter(prefix="/payment", tags=["Payment"])
 
@@ -36,7 +36,6 @@ class CheckoutRequest(BaseModel):
     amount: float
 
 
-
 class PaymentStatusRequest(BaseModel):
     transaction_id: str
     status: str
@@ -44,7 +43,11 @@ class PaymentStatusRequest(BaseModel):
     razorpay_order_id: Optional[str] = None
     razorpay_signature: Optional[str] = None
 
+
 RAZORPAY_API_BASE = os.getenv("RAZORPAY_API_BASE", "https://api.razorpay.com/v1")
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID")
+RAZORPAY_KEY_SECRET = os.getenv("RAZORPAY_KEY_SECRET")
+
 
 def _normalize_status(raw_status: str) -> str:
     upper = raw_status.strip().upper()
@@ -57,6 +60,31 @@ def _serialize_order(payload: CheckoutRequest) -> dict[str, Any]:
     if hasattr(payload, "model_dump"):
         return payload.model_dump()
     return payload.dict()
+
+
+def _build_order_notification(payment: Payment, transaction: Transaction) -> dict[str, Any]:
+    order_id = transaction.id or payment.id
+    amount = float(payment.amount or transaction.total_amount or 0)
+    currency = payment.currency or "INR"
+    now_utc = datetime.now(timezone.utc)
+
+    return {
+        "id": payment.id,
+        "order_id": order_id,
+        "payment_id": payment.id,
+        "transaction_id": transaction.id,
+        "gateway_payment_id": payment.gateway_payment_id,
+        "amount": amount,
+        "currency": currency,
+        "title": "New order placed",
+        "message": (
+            f"Order {order_id}: A new order has been placed. "
+            "Check your recent payments or transactions."
+        ),
+        "time": now_utc.strftime("%H:%M UTC"),
+        "read": False,
+        "path": "/system/admin/transactions/daily/credit",
+    }
 
 
 @payment_router.post("/checkouts")
@@ -134,6 +162,7 @@ async def update_payment_status(
         )
 
     normalized_status = _normalize_status(payload.status)
+    previous_status = (transaction.status or "").upper()
     transaction.status = normalized_status
 
     payment = (
@@ -146,6 +175,7 @@ async def update_payment_status(
     )
 
     gateway_id = getattr(payload, "razorpay_payment_id", None)
+    previous_payment_status = (payment.status or "").upper() if payment else ""
 
     if payment:
         payment.status = normalized_status
@@ -170,6 +200,16 @@ async def update_payment_status(
     db.refresh(transaction)
     db.refresh(payment)
 
+    became_completed = (
+        normalized_status == "COMPLETED"
+        and previous_status != "COMPLETED"
+        and previous_payment_status != "COMPLETED"
+    )
+    if became_completed:
+        await admin_notification_broker.publish_order_placed(
+            _build_order_notification(payment, transaction)
+        )
+
     return {
         "transaction_id": transaction.id,
         "payment_id": payment.id,
@@ -191,6 +231,7 @@ async def get_payment_history(
     payments = db.query(Payment).order_by(Payment.created_at.desc()).all()
     return payments
 
+
 @payment_router.get("/sales/{period}")
 async def get_sales_by_period(
     period: Literal["daily", "monthly"],
@@ -200,10 +241,8 @@ async def get_sales_by_period(
     now = datetime.now()
 
     if period == "daily":
-        # From 00:00:00 today
         start_date = datetime.combine(now.date(), time.min)
-    elif period == "monthly":
-        # From the 1st of the current month at 00:00:00
+    else:
         start_date = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
     payments = (
@@ -217,11 +256,11 @@ async def get_sales_by_period(
     )
     return payments
 
+
 def _get_period_start_date(period: str) -> datetime:
     now = datetime.now(timezone.utc)
     if period == "daily":
         return datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
-    # monthly: from the 1st of the current month at 00:00:00 UTC
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
@@ -245,8 +284,6 @@ async def get_transactions_by_period_and_kind(
             .all()
         )
 
-    # kind == "refunds"
-    # Adjust the status filter if your model uses a different refund status (e.g. "REFUNDED")
     return (
         db.query(Payment)
         .filter(
@@ -273,12 +310,12 @@ async def get_transactions_by_period(
 
 
 class CapturePaymentRequest(BaseModel):
-    amount_paise: Optional[int] = None  # Defaults to full payment amount if omitted
+    amount_paise: Optional[int] = None
     currency: str = "INR"
 
 
 class RefundPaymentRequest(BaseModel):
-    amount_paise: Optional[int] = None  # Optional for partial refund; omit for full refund
+    amount_paise: Optional[int] = None
     reason: Optional[str] = "Admin refund"
 
 
@@ -363,13 +400,20 @@ async def capture_payment(
         )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_msg)
 
+    previous_payment_status = (payment.status or "").upper()
     payment.status = "COMPLETED"
     transaction = db.query(Transaction).filter(Transaction.id == payment.transaction_id).first()
+    previous_tx_status = (transaction.status or "").upper() if transaction else ""
     if transaction:
         transaction.status = "COMPLETED"
 
     db.commit()
     db.refresh(payment)
+
+    if transaction and previous_payment_status != "COMPLETED" and previous_tx_status != "COMPLETED":
+        await admin_notification_broker.publish_order_placed(
+            _build_order_notification(payment, transaction)
+        )
 
     return {
         "message": "Payment captured successfully.",

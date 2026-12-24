@@ -10,6 +10,7 @@ from routes.product import product_routes
 from routes.payment import payment_router
 from routes.admin import admin_routes
 from routes.feedback import feedback_routes
+from routes.admin_notifications import admin_notification_routes
 @asynccontextmanager
 async def lifespan(app:FastAPI):
     await init_mongo()
@@ -42,3 +43,4 @@ app.include_router(product_routes)
 app.include_router(payment_router)
 app.include_router(admin_routes)
 app.include_router(feedback_routes)
+app.include_router(admin_notification_routes)
