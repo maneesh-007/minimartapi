@@ -147,7 +147,7 @@ def get_current_admin(credentials: HTTPAuthorizationCredentials = Depends(securi
     token = credentials.credentials
     payload = verify_admin_token(token)
     admin_id: str = payload.get("admin_id")
-    print(token)
+    
     if admin_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

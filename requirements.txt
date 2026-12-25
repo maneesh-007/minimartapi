@@ -13,3 +13,5 @@ PyJWT
 boto3
 python-multipart
 httpx
+requests
+google-auth
